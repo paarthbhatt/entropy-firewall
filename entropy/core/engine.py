@@ -194,7 +194,7 @@ class EntropyEngine:
 
     # ---- Public API --------------------------------------------------------
 
-    async def analyze_request(  # noqa: PLR0912
+    async def analyze_request(  # noqa: PLR0912, PLR0915
         self,
         request: ChatCompletionRequest,
         conversation_history: list[dict[str, Any]] | None = None,
@@ -279,7 +279,10 @@ class EntropyEngine:
                     name="adversarial_suffix_burst",
                     threat_level=ThreatLevel.HIGH,
                     confidence=0.8,
-                    details="Repeated delimiter/punctuation token burst typical of adversarial optimization suffixes",
+                    details=(
+                        "Repeated delimiter/punctuation token burst typical of "
+                        "adversarial optimization suffixes"
+                    ),
                 )
             )
             max_conf = max(max_conf, 0.8)

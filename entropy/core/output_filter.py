@@ -122,7 +122,9 @@ class OutputFilter:
             ),
             SanitizationRule(
                 name="github_pat",
-                pattern=re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{20,})\b"),
+                pattern=re.compile(
+                    r"\b(?:gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{20,})\b"
+                ),
                 replacement="[GITHUB_PAT_REDACTED]",
                 description="GitHub Personal Access Token",
                 category="secret",

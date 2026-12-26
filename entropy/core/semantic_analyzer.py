@@ -315,7 +315,9 @@ class SemanticAnalyzer:
             ordered = [id2label[str(i)] for i in range(len(id2label)) if str(i) in id2label]
             if len(ordered) != len(id2label):
                 return list(LABELS)
-            return [aliases.get(str(lbl).strip().lower(), str(lbl).strip().lower()) for lbl in ordered]
+            return [
+                aliases.get(str(lbl).strip().lower(), str(lbl).strip().lower()) for lbl in ordered
+            ]
         except Exception as exc:
             logger.warning("Failed to read id2label from config.json", error=str(exc))
             return list(LABELS)
