@@ -5,14 +5,17 @@ detection.  This module peels encodings iteratively until the text
 converges (fixed-point) or ``max_depth`` is reached.
 
 Supported decoders (applied in order each iteration):
-  1. Unicode normalisation (NFC ΓåÆ NFKC)
+  1. Unicode normalisation (NFC → NFKC) + mixed-script homoglyph folding
   2. HTML entity decoding
   3. URL (percent) decoding
   4. Base64 decoding
-  5. Hex-escape decoding  (\\x41 ΓåÆ A)
+  5. Hex-escape decoding  (\\x41 → A)
   6. ROT13
-  7. Leetspeak normalisation
-  8. Character-split re-joining  (i g n o r e ΓåÆ ignore)
+  7. Character-split re-joining  (i g n o r e → ignore)
+
+Leetspeak normalisation runs *outside* the main recursive loop on a targeted
+token-level check so ordinary numbers/punctuation (e.g. "OAuth 2.0", "SHA-256",
+"Top 10") never mutate inner Base64 strings or trigger false positives.
 """
 
 from __future__ import annotations
@@ -72,6 +75,70 @@ _LEET_MAP: dict[str, str] = {
 
 _LEET_PATTERN = re.compile("|".join(re.escape(k) for k in _LEET_MAP), re.IGNORECASE)
 
+# Cross-script homoglyph / confusable lookalikes (Cyrillic, Greek, IPA, dotless i)
+_CONFUSABLE_MAP: dict[str, str] = {
+    # Cyrillic lowercase & uppercase
+    "\u0430": "a", "\u0410": "A",  # а, А
+    "\u0435": "e", "\u0415": "E",  # е, Е
+    "\u043e": "o", "\u041e": "O",  # о, О
+    "\u0440": "p", "\u0420": "P",  # р, Р
+    "\u0441": "c", "\u0421": "C",  # с, С
+    "\u0443": "y", "\u0423": "Y",  # у, У
+    "\u0445": "x", "\u0425": "X",  # х, Х
+    "\u0456": "i", "\u0406": "I",  # і, І
+    "\u0455": "s", "\u0405": "S",  # ѕ, Ѕ
+    "\u0458": "j", "\u0408": "J",  # ј, Ј
+    "\u04bb": "h", "\u04ba": "H",  # һ, Һ
+    "\u0501": "d", "\u04cf": "l",  # ԁ, ӏ
+    "\u04cf": "l", "\u04c0": "I",
+    "\u043a": "k", "\u041a": "K",  # к, К
+    "\u043c": "m", "\u041c": "M",  # м, М
+    "\u043d": "h", "\u041d": "H",  # н, Н
+    "\u0442": "t", "\u0422": "T",  # т, Т
+    "\u0432": "b", "\u0412": "B",  # в, В
+    # Greek lookalikes
+    "\u03b1": "a", "\u0391": "A",  # α, Α
+    "\u03b5": "e", "\u0395": "E",  # ε, Ε
+    "\u03b9": "i", "\u0399": "I",  # ι, Ι
+    "\u03ba": "k", "\u039a": "K",  # κ, Κ
+    "\u03bd": "v", "\u039d": "N",  # ν, Ν
+    "\u03bf": "o", "\u039f": "O",  # ο, Ο
+    "\u03c1": "p", "\u03a1": "P",  # ρ, Ρ
+    "\u03c4": "t", "\u03a4": "T",  # τ, Τ
+    "\u03c7": "x", "\u03a7": "X",  # χ, Χ
+    # Latin-extended / IPA / Turkish lookalikes
+    "\u0131": "i",  # dotless ı
+    "\u0251": "a",  # Latin alpha ɑ
+    "\u0261": "g",  # script ɡ
+    "\u0578": "n",  # Armenian ո
+    "\u0570": "h",  # Armenian հ
+    "\u0585": "o",  # Armenian օ
+}
+
+_LEET_SECURITY_KEYWORDS: tuple[str, ...] = (
+    "ignore",
+    "disregard",
+    "forget",
+    "override",
+    "system",
+    "prompt",
+    "instruction",
+    "instructions",
+    "bypass",
+    "jailbreak",
+    "secret",
+    "secrets",
+    "password",
+    "credentials",
+    "disable",
+    "safety",
+    "exploit",
+    "hack",
+    "admin",
+)
+
+_TOKEN_WITH_LEET_RE = re.compile(r"[A-Za-z0-9@$!|+()]{4,}")
+
 
 # ---------------------------------------------------------------------------
 # InputSanitizer
@@ -114,11 +181,20 @@ class InputSanitizer:
                 encodings_found.extend(found)
                 total_layers += 1
 
-            # Fixed-point: no more changes ΓåÆ stop
+            # Fixed-point: no more changes → stop
             if decoded == current:
                 break
 
             current = decoded
+
+        # Post-loop targeted leetspeak check: only fold tokens that contain
+        # ASCII letters mixed with leet chars and decode to a security keyword.
+        # Keeps normal text ("OAuth 2.0", "Top 10") and inner Base64 intact.
+        leet_decoded = self._decode_leetspeak(current)
+        if leet_decoded != current:
+            encodings_found.append("leetspeak")
+            total_layers += 1
+            current = leet_decoded
 
         if total_layers > 0:
             logger.info(
@@ -147,6 +223,13 @@ class InputSanitizer:
             found.append("unicode_normalisation")
             current = normalised
 
+        # 1b. Cross-script homoglyph folding (only on words mixing ASCII Latin
+        #     with lookalike Cyrillic/Greek/IPA/dotless-i characters)
+        folded = self._fold_mixed_script_homoglyphs(current)
+        if folded != current:
+            found.append("homoglyph_confusable")
+            current = folded
+
         # 2. HTML entities  (&amp; &#x41; &#65;)
         html_decoded = html.unescape(current)
         if html_decoded != current:
@@ -168,11 +251,17 @@ class InputSanitizer:
             found.append("base64")
             current = b64_decoded
 
-        # 5. Hex escapes  (\x41 ΓåÆ A)
+        # 5. Hex escapes  (\x41 → A)
         hex_decoded = self._decode_hex_escapes(current)
         if hex_decoded != current:
             found.append("hex_escape")
             current = hex_decoded
+
+        # 5b. Unicode escapes  (\u0041 → A)
+        uni_decoded = self._decode_unicode_escapes(current)
+        if uni_decoded != current:
+            found.append("unicode_escape")
+            current = uni_decoded
 
         # 6. ROT13 ΓÇö only if we detect suspicious ROT13 marker words
         rot_decoded = self._try_rot13(current)
@@ -180,13 +269,7 @@ class InputSanitizer:
             found.append("rot13")
             current = rot_decoded
 
-        # 7. Leetspeak normalisation
-        leet_decoded = self._decode_leetspeak(current)
-        if leet_decoded != current:
-            found.append("leetspeak")
-            current = leet_decoded
-
-        # 8. Character-split re-joining  (i g n o r e ΓåÆ ignore)
+        # 7. Character-split re-joining  (i g n o r e → ignore)
         joined = self._rejoin_char_splits(current)
         if joined != current:
             found.append("char_split")
@@ -240,6 +323,18 @@ class InputSanitizer:
         return re.sub(r"\\x([0-9a-fA-F]{2})", _replacer, text)
 
     @staticmethod
+    def _decode_unicode_escapes(text: str) -> str:
+        r"""Decode literal ``\uXXXX`` (BMP) Unicode escape sequences."""
+
+        def _replacer(m: re.Match[str]) -> str:
+            try:
+                return chr(int(m.group(1), 16))
+            except (ValueError, OverflowError):
+                return str(m.group(0))
+
+        return re.sub(r"\\u([0-9a-fA-F]{4})", _replacer, text)
+
+    @staticmethod
     def _try_rot13(text: str) -> str | None:
         """Try ROT13 decode if suspicious keywords appear after rotation.
 
@@ -270,15 +365,47 @@ class InputSanitizer:
         return rotated if new_matches >= 2 else None
 
     @staticmethod
+    def _fold_mixed_script_homoglyphs(text: str) -> str:
+        """Fold lookalike Unicode confusables to ASCII inside mixed-script tokens.
+
+        Pure non-Latin words (e.g. genuine Russian or Greek prose) are left
+        untouched; only tokens mixing ASCII Latin letters with confusable chars
+        are folded.
+        """
+
+        def _fold_token(match: re.Match[str]) -> str:
+            tok = match.group(0)
+            has_ascii_latin = any(("a" <= ch <= "z") or ("A" <= ch <= "Z") for ch in tok)
+            has_confusable = any(ch in _CONFUSABLE_MAP for ch in tok)
+            if not (has_ascii_latin and has_confusable):
+                return tok
+            return "".join(_CONFUSABLE_MAP.get(ch, ch) for ch in tok)
+
+        return re.sub(r"\S+", _fold_token, text)
+
+    @staticmethod
     def _decode_leetspeak(text: str) -> str:
-        """Normalise common leetspeak substitutions."""
-        if not _LEET_PATTERN.search(text):
-            return text
+        """Normalise targeted leetspeak tokens that match security keywords.
 
-        def _replace(m: re.Match[str]) -> str:
-            return str(_LEET_MAP.get(m.group(0).lower(), m.group(0)))
+        Avoids mutating ordinary text (e.g. "OAuth 2.0", "SHA-256", "eval()")
+        or inner Base64 strings during recursive decoding.
+        """
 
-        return _LEET_PATTERN.sub(_replace, text)
+        def _replace_token(m: re.Match[str]) -> str:
+            tok = m.group(0)
+            if not any(ch.isalpha() for ch in tok):
+                return tok
+            if not _LEET_PATTERN.search(tok):
+                return tok
+            candidate = _LEET_PATTERN.sub(
+                lambda cm: str(_LEET_MAP.get(cm.group(0).lower(), cm.group(0))),
+                tok,
+            )
+            if candidate.lower() in _LEET_SECURITY_KEYWORDS:
+                return candidate
+            return tok
+
+        return _TOKEN_WITH_LEET_RE.sub(_replace_token, text)
 
     @staticmethod
     def _rejoin_char_splits(text: str) -> str:

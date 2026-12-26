@@ -80,8 +80,10 @@ class _UnsafeFetchError(Exception):
 
 
 def _is_public_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    """Return True only for globally routable addresses."""
-    return not (
+    """Return True only for globally routable addresses (unwrapping IPv4-mapped IPv6)."""
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip.is_global and not (
         ip.is_private
         or ip.is_loopback
         or ip.is_link_local

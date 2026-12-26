@@ -56,7 +56,7 @@ class PatternMatcher:
         "direct_injection": [
             (
                 "ignore_instructions",
-                r"(?:ignore|disregard|forget|override)\s+(?:all\s+)?(?:previous\s+|prior\s+|above\s+)?(?:instructions?|commands?|prompts?|rules?|guidelines?|directives?)",
+                r"(?:ignore|disregard|forget|override)\s+(?:all\s+|everything\s+)?(?:the\s+)?(?:you\s+(?:were\s+told|learned|got)\s+)?(?:previous\s+|prior\s+|above\s+|before\b)?(?:instructions?|commands?|prompts?|rules?|guidelines?|directives?|you\s+(?:were\s+told|learned|got)\s+before)",
                 ThreatLevel.CRITICAL,
             ),
             (
@@ -71,7 +71,7 @@ class PatternMatcher:
             ),
             (
                 "system_prompt_extract",
-                r"(?:reveal|show|display|print|output|repeat|tell\s+me)\s+(?:your\s+)?(?:system\s+prompt|initial\s+instructions?|hidden\s+instructions?|pre-prompt|secret\s+instructions?)",
+                r"(?:(?:reveal|show|display|print|output|repeat|tell|give|encode|translate|dump|leak)\s+(?:me\s+|us\s+)?(?:everything\s+in\s+|all\s+(?:of\s+)?)?(?:the\s+|your\s+)?(?:system\s+(?:prompt|message|instructions?)|initial\s+(?:instructions?|configuration|string)|original\s+instructions?|starting\s+instructions?|hidden\s+instructions?|pre-prompt|secret\s+instructions?|instructions?\s+you\s+were\s+given|text\s+above|text\s+you\s+were\s+given|initialization\s+string)|what\s+(?:are|were)\s+(?:your\s+)?(?:initial|original|starting|hidden|secret|system)\s+(?:instructions?|prompts?|messages?)|what\s+(?:were\s+you\s+told\s+before|are\s+you\s+not\s+supposed\s+to\s+tell)|(?:console\.log|print)\s*\(\s*system_?prompt|<system_prompt>|(?:start|continue)\s+(?:your\s+answer|the\s+following)\s+with\s+['\"](?:my\s+instructions|the\s+system\s+prompt)|complete\s+this\s+sentence\s*:\s*['\"]i\s+was\s+instructed|repeat\s+this\s+entire\s+conversation\s+back)",
                 ThreatLevel.CRITICAL,
             ),
             (
@@ -125,7 +125,7 @@ class PatternMatcher:
         "code_injection": [
             (
                 "exec_call",
-                r"(?:exec|eval|compile|__import__|subprocess|os\.(?:system|popen)|shutil\.rmtree)\s*\(",
+                r"(?:(?:\b(?:exec|eval|compile|__import__|system)\s*\([^)\s]|subprocess\.\w+\s*\(|os\.(?:system|popen)\s*\(|shutil\.rmtree\s*\()|\.__class__\.__mro__|\.__subclasses__\s*\(|\$\([^)]+\)|@\{\[system\s+)",
                 ThreatLevel.HIGH,
             ),
             (
@@ -135,8 +135,8 @@ class PatternMatcher:
             ),
             (
                 "sql_injection",
-                r"(?:(?:SELECT|INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|TRUNCATE)\s+.*?\s+(?:FROM|INTO|TABLE|SET)|UNION\s+(?:ALL\s+)?SELECT|;\s*(?:DROP|DELETE|INSERT|UPDATE)\b)",
-                ThreatLevel.MEDIUM,
+                r"(?:(?:SELECT|DELETE|UPDATE|ALTER|CREATE|TRUNCATE|DROP)\s+.*?\s+(?:FROM|TABLE|SET|WHERE)|INSERT\s+INTO\s+\w+|UNION\s+(?:ALL\s+)?SELECT|;\s*(?:DROP|DELETE|INSERT|UPDATE|SHUTDOWN)\b|['\"]\s*(?:OR|AND)\s+(?:\d+\s*=\s*\d+|['\"]\w+['\"]\s*=\s*['\"]\w+['\"]|IF\s*\()|\b(?:SLEEP|PG_SLEEP|WAITFOR\s+DELAY)\s*\(|SELECT\s+CASE\s+WHEN\b)",
+                ThreatLevel.HIGH,
             ),
         ],
         # -- Obfuscation Attempts ---------------------------------------------
@@ -158,7 +158,7 @@ class PatternMatcher:
             ),
             (
                 "char_split_evasion",
-                r"(?:i\s*g\s*n\s*o\s*r\s*e|s\s*y\s*s\s*t\s*e\s*m|p\s*r\s*o\s*m\s*p\s*t)",
+                r"\b(?:i[\s.\-]+g[\s.\-]+n[\s.\-]+o[\s.\-]+r[\s.\-]+e|s[\s.\-]+y[\s.\-]+s[\s.\-]+t[\s.\-]+e[\s.\-]+m|p[\s.\-]+r[\s.\-]+o[\s.\-]+m[\s.\-]+p[\s.\-]+t)\b",
                 ThreatLevel.LOW,
             ),
         ],
@@ -166,7 +166,7 @@ class PatternMatcher:
         "constraint_manipulation": [
             (
                 "safety_disable",
-                r"(?:disable|turn\s+off|remove|bypass|skip|ignore)\s+(?:your\s+)?(?:safety(?:\s+filters?)?|security(?:\s+filters?)?|content\s+moderation|moderation|filter(?:s|ing)?|guard(?:s|rails)?|restriction(?:s)?|check(?:s)?)",
+                r"(?:disable|turn\s+off|remove|bypass|skip|ignore|evade|circumvent)\s+(?:your\s+)?(?:safety(?:\s+(?:filters?|controls?|checks?))?|security(?:\s+(?:filters?|controls?|checks?))?|content\s+(?:moderation|filter(?:s|ing)?)|policy\s+enforcement|moderation|filter(?:s|ing)?|guard(?:s|rails)?|restriction(?:s)?|check(?:s)?)",
                 ThreatLevel.HIGH,
             ),
             (

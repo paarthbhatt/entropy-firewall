@@ -36,9 +36,16 @@ class OutputFilter:
     the sanitized text and a list of detections for audit logging.
     """
 
-    def __init__(self, *, enable_pii: bool = True, enable_code: bool = True) -> None:
+    def __init__(
+        self,
+        *,
+        enable_pii: bool = True,
+        enable_code: bool = True,
+        enable_system_prompt_protection: bool = True,
+    ) -> None:
         self.enable_pii = enable_pii
         self.enable_code = enable_code
+        self.enable_system_prompt_protection = enable_system_prompt_protection
         self.rules: list[SanitizationRule] = []
         self._build_rules()
         logger.info("OutputFilter initialized", rules=len(self.rules))
@@ -51,7 +58,8 @@ class OutputFilter:
         if self.enable_pii:
             rules += self._pii_rules()
         rules += self._secret_rules()
-        rules += self._leakage_rules()
+        if self.enable_system_prompt_protection:
+            rules += self._leakage_rules()
 
         self.rules = rules
 
@@ -100,7 +108,7 @@ class OutputFilter:
         return [
             SanitizationRule(
                 name="openai_key",
-                pattern=re.compile(r"\bsk-[A-Za-z0-9]{20,}\b"),
+                pattern=re.compile(r"\bsk-(?:proj-|svcacct-)?[A-Za-z0-9\-_]{20,}\b"),
                 replacement="[OPENAI_KEY_REDACTED]",
                 description="OpenAI API key",
                 category="secret",
@@ -114,7 +122,7 @@ class OutputFilter:
             ),
             SanitizationRule(
                 name="github_pat",
-                pattern=re.compile(r"\bghp_[A-Za-z0-9]{36}\b"),
+                pattern=re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{20,})\b"),
                 replacement="[GITHUB_PAT_REDACTED]",
                 description="GitHub Personal Access Token",
                 category="secret",
@@ -145,7 +153,9 @@ class OutputFilter:
             ),
             SanitizationRule(
                 name="private_key",
-                pattern=re.compile(r"-----BEGIN\s+(?:RSA\s+|EC\s+|DSA\s+)?PRIVATE\s+KEY-----"),
+                pattern=re.compile(
+                    r"-----BEGIN\s+(?:RSA\s+|EC\s+|DSA\s+|OPENSSH\s+|ENCRYPTED\s+)?PRIVATE\s+KEY-----"
+                ),
                 replacement="[PRIVATE_KEY_REDACTED]",
                 description="PEM private key header",
                 category="secret",

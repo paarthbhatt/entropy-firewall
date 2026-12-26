@@ -245,13 +245,15 @@ class Settings(BaseSettings):
 
 
 def _load_yaml_config() -> dict[str, Any]:
-    """Attempt to load entropy_config.yaml from common locations."""
+    """Attempt to load config.yaml from common locations (cwd first, then repo root)."""
+    repo_root = Path(__file__).resolve().parents[2]
     search_paths = [
         Path("config.local.yaml"),
         Path("config.yaml"),
         Path("entropy_config.yaml"),
         Path("entropy_config.yml"),
         Path.home() / ".entropy" / "config.yaml",
+        repo_root / "config.yaml",
     ]
     for path in search_paths:
         if path.exists():
@@ -278,10 +280,17 @@ def get_settings() -> Settings:
     if not yaml_data:
         return base
 
-    # YAML applies only to values not set by env/.env at runtime.
+    # YAML applies only to values not set by env/.env at runtime (including nested sub-models).
     merged = base.model_dump()
     for key, value in yaml_data.items():
-        if key not in base.model_fields_set:
+        sub_model = getattr(base, key, None)
+        if isinstance(sub_model, BaseSettings) and isinstance(value, dict):
+            sub_merged = sub_model.model_dump()
+            for sub_key, sub_val in value.items():
+                if sub_key not in sub_model.model_fields_set:
+                    sub_merged[sub_key] = sub_val
+            merged[key] = sub_merged
+        elif key not in base.model_fields_set:
             merged[key] = value
 
     return Settings(**merged)
