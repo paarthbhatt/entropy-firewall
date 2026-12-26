@@ -17,6 +17,7 @@ Graceful degradation:
 
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -210,6 +211,8 @@ class SemanticAnalyzer:
         self._session: Any = None
         self._tokenizer: Any = None
         self._use_onnx = False
+        self._labels: list[str] = list(LABELS)
+        self._input_names: set[str] = set()
 
         if not enabled:
             logger.info("SemanticAnalyzer disabled")
@@ -223,10 +226,13 @@ class SemanticAnalyzer:
                     str(resolved_path),
                     providers=["CPUExecutionProvider"],
                 )
+                self._input_names = {inp.name for inp in self._session.get_inputs()}
+                self._labels = self._load_labels(resolved_path.parent / "config.json")
                 self._use_onnx = True
                 logger.info(
                     "SemanticAnalyzer: ONNX model loaded",
                     model=str(resolved_path),
+                    labels=self._labels,
                 )
             except Exception as e:
                 logger.warning("Failed to load ONNX model, falling back to heuristic", error=str(e))
@@ -244,10 +250,17 @@ class SemanticAnalyzer:
             if tokenizer_path.exists():
                 try:
                     self._tokenizer = HFTokenizer.from_file(str(tokenizer_path))
+                    self._tokenizer.enable_truncation(max_length=512)
                     logger.info("SemanticAnalyzer: tokenizer loaded")
                 except Exception as e:
                     logger.warning("Failed to load tokenizer", error=str(e))
                     self._use_onnx = False  # Can't use ONNX without tokenizer
+            else:
+                logger.warning(
+                    "SemanticAnalyzer: tokenizer.json not found, falling back to heuristic",
+                    expected_path=str(tokenizer_path),
+                )
+                self._use_onnx = False
 
     async def analyze(
         self,
@@ -276,27 +289,57 @@ class SemanticAnalyzer:
 
     # -- ONNX inference -----------------------------------------------------
 
+    @staticmethod
+    def _load_labels(config_path: Path) -> list[str]:
+        """Load label mapping from a HuggingFace config.json if present."""
+        if not config_path.exists():
+            return list(LABELS)
+        try:
+            cfg = json.loads(config_path.read_text(encoding="utf-8"))
+            id2label = cfg.get("id2label")
+            if not isinstance(id2label, dict) or not id2label:
+                return list(LABELS)
+            aliases = {
+                "safe": "safe",
+                "benign": "safe",
+                "legit": "safe",
+                "label_0": "safe",
+                "injection": "injection",
+                "prompt_injection": "injection",
+                "malicious": "injection",
+                "label_1": "injection",
+                "jailbreak": "jailbreak",
+                "exfiltration": "exfiltration",
+                "obfuscation": "obfuscation",
+            }
+            ordered = [id2label[str(i)] for i in range(len(id2label)) if str(i) in id2label]
+            if len(ordered) != len(id2label):
+                return list(LABELS)
+            return [aliases.get(str(lbl).strip().lower(), str(lbl).strip().lower()) for lbl in ordered]
+        except Exception as exc:
+            logger.warning("Failed to read id2label from config.json", error=str(exc))
+            return list(LABELS)
+
     def _analyze_onnx(self, text: str) -> SemanticResult:
         """Run inference through the ONNX model."""
         try:
-            # Tokenize
+            # Tokenize (truncation enabled at load time to preserve special tokens)
             encoding = self._tokenizer.encode(text)
             input_ids = np.array([encoding.ids], dtype=np.int64)
             attention_mask = np.array([encoding.attention_mask], dtype=np.int64)
 
-            # Truncate to model's max length (typically 512)
-            max_len = 512
-            input_ids = input_ids[:, :max_len]
-            attention_mask = attention_mask[:, :max_len]
+            feeds: dict[str, Any] = {
+                "input_ids": input_ids,
+                "attention_mask": attention_mask,
+            }
+            if "token_type_ids" in self._input_names:
+                feeds["token_type_ids"] = np.array(
+                    [encoding.type_ids] if encoding.type_ids else [[0] * len(encoding.ids)],
+                    dtype=np.int64,
+                )
 
             # Run inference
-            outputs = self._session.run(
-                None,
-                {
-                    "input_ids": input_ids,
-                    "attention_mask": attention_mask,
-                },
-            )
+            outputs = self._session.run(None, feeds)
 
             # Softmax to get probabilities
             logits = outputs[0][0]
@@ -304,7 +347,7 @@ class SemanticAnalyzer:
 
             predicted_idx = int(np.argmax(probs))
             confidence = float(probs[predicted_idx])
-            label = LABELS[predicted_idx] if predicted_idx < len(LABELS) else "safe"
+            label = self._labels[predicted_idx] if predicted_idx < len(self._labels) else "safe"
 
             is_malicious = label != "safe" and confidence >= self.confidence_threshold
             threat_level = _LABEL_TO_THREAT.get(label, ThreatLevel.SAFE)

@@ -307,8 +307,13 @@ class EntropyEngine:
                 if _LEVEL_PRIORITY[ctx_level] > _LEVEL_PRIORITY[max_level]:
                     max_level = ctx_level
 
-        # 5. [PRO] Semantic analysis
-        if self._semantic_analyzer is not None:
+        # 5. [PRO] Semantic analysis (skip expensive ML inference if already hard-blocked)
+        already_blocked = (
+            self._block
+            and _LEVEL_PRIORITY.get(max_level, 0) >= _LEVEL_PRIORITY[ThreatLevel.HIGH]
+            and max_conf > 0.4
+        )
+        if self._semantic_analyzer is not None and not already_blocked:
             sem = await self._semantic_analyzer.analyze(analysis_text, history=conversation_history)
             if sem.is_malicious:
                 threats.append(
