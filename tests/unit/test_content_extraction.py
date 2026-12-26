@@ -100,9 +100,7 @@ class TestContentExtraction:
                 ChatMessage(
                     role="assistant",
                     content=None,
-                    tool_calls=[
-                        {"function": {"name": "f", "arguments": "not-json " + INJECTION}}
-                    ],
+                    tool_calls=[{"function": {"name": "f", "arguments": "not-json " + INJECTION}}],
                 )
             ],
         )
