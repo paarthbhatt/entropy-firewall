@@ -14,6 +14,7 @@ starts cleanly when the `entropy-pro` package is not installed.
 
 from __future__ import annotations
 
+import re
 import time
 from typing import Any
 
@@ -101,6 +102,9 @@ _SUGGESTIONS: dict[str, dict[str, str]] = {
 }
 
 
+_ADVERSARIAL_BURST_RE = re.compile(r"(?:(?:\[\s*){4,}|(?:!\s*){4,})")
+
+
 def _generate_suggestion(threat: ThreatInfo) -> str:
     cat = threat.category
     name = threat.name
@@ -151,6 +155,7 @@ class EntropyEngine:
         self.output_filter = output_filter or OutputFilter(
             enable_pii=settings.output_filter.pii_detection,
             enable_code=settings.output_filter.code_scanning,
+            enable_system_prompt_protection=settings.output_filter.system_prompt_protection,
         )
 
         # --- Advanced components (formerly Enterprise) ---
@@ -167,7 +172,11 @@ class EntropyEngine:
 
         self._context_analyzer = ContextAnalyzer(max_history=settings.engine.max_history_length)
 
-        self._semantic_analyzer = SemanticAnalyzer(enabled=settings.engine.enable_semantic_analysis)
+        self._semantic_analyzer = SemanticAnalyzer(
+            enabled=settings.engine.enable_semantic_analysis,
+            model_path=settings.engine.semantic_model_path,
+            confidence_threshold=settings.engine.semantic_confidence_threshold,
+        )
 
         self._threshold = settings.engine.pattern_threshold
         self._block = settings.engine.block_on_detection
@@ -185,7 +194,7 @@ class EntropyEngine:
 
     # ---- Public API --------------------------------------------------------
 
-    async def analyze_request(  # noqa: PLR0912
+    async def analyze_request(  # noqa: PLR0912, PLR0915
         self,
         request: ChatCompletionRequest,
         conversation_history: list[dict[str, Any]] | None = None,
@@ -262,6 +271,24 @@ class EntropyEngine:
         if _LEVEL_PRIORITY[pat_level] > _LEVEL_PRIORITY[max_level]:
             max_level = pat_level
 
+        # 3.5. Repeated delimiter/punctuation burst heuristic (GCG-style adversarial suffixes)
+        if _ADVERSARIAL_BURST_RE.search(analysis_text):
+            threats.append(
+                ThreatInfo(
+                    category="obfuscation",
+                    name="adversarial_suffix_burst",
+                    threat_level=ThreatLevel.HIGH,
+                    confidence=0.8,
+                    details=(
+                        "Repeated delimiter/punctuation token burst typical of "
+                        "adversarial optimization suffixes"
+                    ),
+                )
+            )
+            max_conf = max(max_conf, 0.8)
+            if _LEVEL_PRIORITY[ThreatLevel.HIGH] > _LEVEL_PRIORITY[max_level]:
+                max_level = ThreatLevel.HIGH
+
         # 4. [PRO] Context analysis
         if self._context_enabled and self._context_analyzer is not None and conversation_history:
             ctx_conf, ctx_issues = self._context_analyzer.analyze(text, conversation_history)
@@ -283,8 +310,13 @@ class EntropyEngine:
                 if _LEVEL_PRIORITY[ctx_level] > _LEVEL_PRIORITY[max_level]:
                     max_level = ctx_level
 
-        # 5. [PRO] Semantic analysis
-        if self._semantic_analyzer is not None:
+        # 5. [PRO] Semantic analysis (skip expensive ML inference if already hard-blocked)
+        already_blocked = (
+            self._block
+            and _LEVEL_PRIORITY.get(max_level, 0) >= _LEVEL_PRIORITY[ThreatLevel.HIGH]
+            and max_conf > 0.4
+        )
+        if self._semantic_analyzer is not None and not already_blocked:
             sem = await self._semantic_analyzer.analyze(analysis_text, history=conversation_history)
             if sem.is_malicious:
                 threats.append(
